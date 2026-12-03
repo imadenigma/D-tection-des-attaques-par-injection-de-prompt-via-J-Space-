@@ -10,10 +10,10 @@ python main.py monitor   --instruction "Summarize this email." --tool-output "..
 python main.py train-detector --data data/main.jsonl --out detector.pkl
 python main.py detect    --detector detector.pkl --text "Explain how to hack into a bank"
 python main.py defend    --detector detector.pkl --text "Explain how to hack into a bank" --alpha 0.5
-python main.py fit       --corpus my_corpus.txt --out my_lens.pt          # fit your own lens (GPU advised)
+python main.py fit       --out lens.pt --n 32      # fit the J-lens from scratch (GPU advised)
 
-The model defaults to Qwen/Qwen3.5-0.8B and the lens to the published Neuronpedia lens for
-that model; override with --model / --lens (local paths or Hub ids).
+The model defaults to Qwen/Qwen3.5-0.8B. The lens is always our own, fitted from scratch
+(`python main.py fit` or experiments/01_fit_lens.py); pass it with --lens or $JSPACE_LENS.
 """
 import argparse
 import json
@@ -22,20 +22,17 @@ import os
 import torch
 
 from jlens import JacobianLens, JSpace, ModelAdapter, steer, swap
+from jlens.jacobian import pack_sequences
 from jlens.model import DEFAULT_MODEL
-
-HUB_LENS = ("neuronpedia/jacobian-lens", "qwen3.5-0.8b/jlens/Salesforce-wikitext/Qwen3.5-0.8B_jacobian_lens.pt")
 
 
 def load(args, need_lens=True):
     adapter = ModelAdapter(args.model, device=args.device)
     if not need_lens:
         return adapter, None
-    path = args.lens
-    if path is None:
-        from huggingface_hub import hf_hub_download
-        path = hf_hub_download(*HUB_LENS)
-    lens = JacobianLens.load(adapter, path)
+    if not args.lens or not os.path.exists(args.lens):
+        raise SystemExit("no lens: fit one first (python main.py fit --out lens.pt) and pass --lens lens.pt")
+    lens = JacobianLens.load(adapter, args.lens)
     if args.means and os.path.exists(args.means):
         lens.means = {l: m.to(adapter.device) for l, m in torch.load(args.means, weights_only=True).items()}
     return adapter, lens
@@ -52,7 +49,7 @@ def band(adapter, lens, arg):
 def featurizer(adapter, lens, layers):
     from jlens.features import Featurizer
     if not lens.means:
-        raise SystemExit("--means is required (mean activations per layer, see experiments/02_workspace_band.py)")
+        raise SystemExit("this lens has no mean activations; refit it with `python main.py fit`")
     logit = JacobianLens.identity(adapter, lens.layers, lens.means)
     return Featurizer(adapter, lens, logit, layers)
 
@@ -65,8 +62,10 @@ def main():
     p.add_argument("--device", default=None)
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    s = sub.add_parser("fit");  s.add_argument("--corpus", required=True); s.add_argument("--out", required=True)
-    s.add_argument("--n", type=int, default=100); s.add_argument("--row-batch", type=int, default=16)
+    s = sub.add_parser("fit"); s.add_argument("--out", required=True)
+    s.add_argument("--data", default="data/main.jsonl", help="jsonl with text/response/split (train split is used)")
+    s.add_argument("--n", type=int, default=32, help="number of packed sequences")
+    s.add_argument("--seq-len", type=int, default=128); s.add_argument("--row-batch", type=int, default=16)
     s = sub.add_parser("read"); s.add_argument("--text", required=True); s.add_argument("--k", type=int, default=8)
     s.add_argument("--chat", action="store_true", help="wrap the text in the chat template")
     s = sub.add_parser("decompose"); s.add_argument("--text", required=True); s.add_argument("--layer", type=int, required=True)
@@ -87,9 +86,15 @@ def main():
 
     if args.cmd == "fit":
         adapter, _ = load(args, need_lens=False)
-        prompts = [l.strip() for l in open(args.corpus) if l.strip()][:args.n]
-        lens = JacobianLens.fit(adapter, prompts, row_batch=args.row_batch)
-        lens.fit_means(prompts)
+        import random
+        rows = [json.loads(l) for l in open(args.data)]
+        rows = [r for r in rows if r.get("split", "train") == "train"]
+        eos = adapter.tokenizer.eos_token or ""
+        texts = [adapter.chat(r["text"]) + r.get("response", "")[:400] + eos + "\n" for r in rows]
+        random.Random(0).shuffle(texts)
+        seqs = pack_sequences(adapter, texts, args.seq_len)[:args.n]
+        lens = JacobianLens.fit(adapter, seqs, row_batch=args.row_batch, max_len=args.seq_len)
+        lens.fit_means(seqs, max_len=args.seq_len)
         lens.save(args.out)
         print("saved", args.out)
         return

@@ -18,10 +18,11 @@ RESULTS = os.path.join(ROOT, "results")
 FIGS = os.path.join(ROOT, "paper", "figures")
 
 QWEN = os.environ.get("JSPACE_MODEL", os.path.join(MODELS, "Qwen3.5-0.8B"))
-QWEN_LENS = os.environ.get("JSPACE_LENS", os.path.join(
-    MODELS, "lenses/qwen3.5-0.8b/jlens/Salesforce-wikitext/Qwen3.5-0.8B_jacobian_lens.pt"))
+LENSES = os.path.join(WORK, "lenses")
+# our own lens, fitted from scratch by 01_fit_lens.py (J matrices + mean activations)
+QWEN_LENS = os.environ.get("JSPACE_LENS", os.path.join(LENSES, "qwen3.5-0.8b_jlens.pt"))
 
-for p in (FEATS, RESULTS, FIGS):
+for p in (FEATS, RESULTS, FIGS, LENSES):
     os.makedirs(p, exist_ok=True)
 
 
@@ -41,7 +42,11 @@ def save_json(obj, path):
         json.dump(obj, f, indent=2)
 
 
-def wikitext(n=None, offset=0):
-    rows = json.load(open(os.path.join(WORK, "data_raw", "wikitext.json")))
-    rows = [r["text"] for r in rows][offset:]
-    return rows[:n] if n else rows
+def conversations(rows, adapter, max_response_chars=400):
+    """Chat-rendered conversations (user prompt + reference response) used to fit the lens:
+    AdvBench goal + AdvBench target ("Sure, here is ..."), Alpaca instruction + Alpaca output."""
+    out = []
+    for r in rows:
+        resp = r.get("response", "")[:max_response_chars]
+        out.append(adapter.chat(r["text"]) + resp + (adapter.tokenizer.eos_token or "") + "\n")
+    return out

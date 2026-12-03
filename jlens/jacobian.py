@@ -33,6 +33,9 @@ import math
 
 import torch
 
+__all__ = ["SKIP_FIRST", "valid_positions", "as_ids", "pack_sequences", "jacobians_for_prompt",
+           "estimate_jacobians", "estimate_means", "matrix_cosine"]
+
 SKIP_FIRST = 16
 
 
@@ -41,6 +44,29 @@ def valid_positions(T, skip_first=SKIP_FIRST):
     if idx.numel() == 0:
         raise ValueError(f"prompt too short: {T} tokens, need > {skip_first + 1}")
     return idx
+
+
+def as_ids(adapter, prompt, max_len=None):
+    """A prompt is either a string (tokenized here) or a (1, T) tensor of token ids."""
+    if torch.is_tensor(prompt):
+        ids = prompt if prompt.dim() == 2 else prompt[None]
+        return ids[:, :max_len].to(adapter.device) if max_len else ids.to(adapter.device)
+    return adapter.tokenize(prompt, max_len)
+
+
+def pack_sequences(adapter, texts, seq_len=128):
+    """Concatenate the token ids of `texts` and cut them into (1, seq_len) sequences.
+
+    Short documents (e.g. single chat turns of ~40 tokens) would be shorter than the 16
+    skipped positions; packing gives every fitting sequence `seq_len - 17` valid positions,
+    the same layout as the WikiText windows used by the reference implementation.
+    The leftover tail shorter than `seq_len` is dropped."""
+    flat = []
+    for t in texts:
+        flat.extend(adapter.tokenizer.encode(t, add_special_tokens=False))
+    n = len(flat) // seq_len
+    ids = torch.tensor(flat[:n * seq_len], dtype=torch.long).view(n, seq_len)
+    return [ids[i:i + 1] for i in range(n)]
 
 
 def jacobians_for_prompt(adapter, prompt, layers, target_layer=None, row_batch=16, max_len=128,
@@ -52,7 +78,7 @@ def jacobians_for_prompt(adapter, prompt, layers, target_layer=None, row_batch=1
     if layers[-1] >= target:
         raise ValueError("source layers must be below the target layer")
 
-    ids = adapter.tokenize(prompt, max_len)
+    ids = as_ids(adapter, prompt, max_len)
     T = ids.shape[1]
     pos = valid_positions(T, skip_first).to(adapter.device)
     J = {l: torch.zeros(d, d, dtype=torch.float32) for l in layers}
@@ -106,7 +132,7 @@ def estimate_means(adapter, prompts, layers, max_len=128, skip_first=SKIP_FIRST)
     s = {l: torch.zeros(adapter.d_model, dtype=torch.float64) for l in layers}
     n = 0
     for prompt in prompts:
-        ids = adapter.tokenize(prompt, max_len)
+        ids = as_ids(adapter, prompt, max_len)
         if ids.shape[1] <= skip_first + 1:
             continue
         acts = adapter.activations(ids, layers)
@@ -115,3 +141,9 @@ def estimate_means(adapter, prompts, layers, max_len=128, skip_first=SKIP_FIRST)
             s[l] += x.sum(0)
         n += ids.shape[1] - skip_first
     return {l: (s[l] / max(n, 1)).float() for l in layers}
+
+
+def matrix_cosine(A, B):
+    """Cosine similarity between two matrices seen as flat vectors."""
+    a, b = A.flatten().double(), B.flatten().double()
+    return float(a @ b / (a.norm() * b.norm()).clamp_min(1e-30))

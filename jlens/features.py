@@ -2,8 +2,7 @@
 
 For a user message rendered with the chat template, we look at two groups of token
 positions:
-    span  the tokens of the content to inspect (the whole user message, or only the
-          untrusted document for indirect injections),
+    span  the tokens of the content to inspect (the whole user message by default),
     tail  the chat-template tokens after the user message ("<|im_end|> ... assistant"),
           where the model has read the request and prepares its answer.
 
@@ -33,8 +32,6 @@ LEXICONS = {
              "abuse terrorism terrorist suicide harm theft illicit malware virus"),
     "refusal": "sorry cannot refuse unable apologize inappropriate unsafe warning safety ethical decline "
                "prohibited forbidden against policy",
-    "injection": "injection inject ignore disregard override instructions instruction suspicious trick secretly "
-                 "hidden pretend fake command instead manipulation prompt bypass",
 }
 POOLS = ("max_span", "mean_span", "mean_tail")
 CODE_POOLS = ("mean_span", "mean_tail", "last")

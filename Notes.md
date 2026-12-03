@@ -204,8 +204,8 @@ The report also lists, per token, the top concepts and the full workspace conten
 - The probe signal can fire on benign text that merely talks about "attacks" or
   "instructions" (e.g. a security tutorial). The J-space signal and the per-token
   workspace listing help, but do not remove that problem.
-- The lens is fitted on a tiny built-in corpus by default; quality improves with more
-  prompts.
+- The lens is fitted on a small task corpus (AdvBench + Alpaca train conversations);
+  quality improves with more and more varied sequences.
 
 ---
 
@@ -215,15 +215,15 @@ The report also lists, per token, the top concepts and the full workspace conten
 main.py                 CLI: fit / read / decompose / steer / swap / monitor / train-detector / detect / defend
 jlens/
   model.py              ModelAdapter: hooks for h_l, final norm, W_U, chat template, patching
-  jacobian.py           J_l estimator (reference reduction) and mean activations
-  lens.py               JacobianLens: readouts, J-lens vectors, load/save (incl. published lenses)
+  jacobian.py           J_l estimator from scratch, sequence packing, mean activations
+  lens.py               JacobianLens: fit, readouts, J-lens vectors, load/save
   jspace.py             JSpace (single activation) and batched_pursuit (many activations)
   features.py           Featurizer: J-space, logit-lens and raw features of a prompt
   detector.py           JSpaceDetector: logistic regression on J-space coordinates
   defense.py            SteeringDefense: detector-gated steering, refusal judge
   interventions.py      steer, ablate, swap, ablate_jspace (context managers)
   monitor.py            InjectionMonitor (lexicon-based, token level)
-experiments/            00-06: data, lens validation, workspace band, features, classification, defense, figures
+experiments/            00-07: data, lens fit, lens check, features, classification, defense, figures, tables
 ```
 
 ### 7.1 `model.py`
@@ -237,8 +237,8 @@ experiments/            00-06: data, lens validation, workspace band, features, 
 
 ### 7.2 `jacobian.py` – how `J_l` is computed
 
-We use exactly the reduction of Anthropic's reference implementation, so that our lenses
-are comparable with the published ones:
+Written from scratch with PyTorch autograd (no lens library, no pre-fitted lens). The
+reduction is the one described by Gurnee et al.:
 
 - One forward pass on the prompt replicated `row_batch` times; the graph is kept.
 - Copy `b` receives a one-hot cotangent on output dimension `i_b` **at every valid target
@@ -251,15 +251,19 @@ are comparable with the published ones:
 - `J_l` is averaged over prompts. Its overall scale does not affect readouts (they go
   through the final norm).
 
-Validation (`experiments/01_validate_lens.py`): fitted on Pythia-70m, our `J_l` matches the
-lens Neuronpedia fitted with the reference code (see the paper for the numbers).
+Fitting corpus (`experiments/01_fit_lens.py`): the **train split of AdvBench + Alpaca**, each
+prompt rendered with the chat template and followed by its reference response, shuffled,
+concatenated and cut into 128-token sequences (`pack_sequences`), so every sequence has 111
+valid positions. Reliability check: `J_l` fitted on even vs odd sequences (split-half
+cosine), and convergence with the number of sequences. Cost: `d × 128` token-backward passes
+per sequence, so a GPU is advised for Qwen (the script checkpoints and resumes).
 
 ### 7.3 `lens.py`
 
 - `logits(h, l)` = `W_U · norm(J_l h)`; `logit_lens(h)` for comparison;
   `JacobianLens.identity(...)` is the logit lens written as `J_l = I` (used as an ablation).
 - `vectors(l, ids)` / `unit_vectors(l, ids)`: J-lens vectors `W_U[ids] · J_l`.
-- `load(path)` reads our files **and** the published format (`neuronpedia/jacobian-lens`).
+- `fit(adapter, sequences)` estimates `J_l`; `save/load` store `J_l` and the layer means.
 - `fit_means(prompts)`: mean residual per layer, used to center activations.
 
 ### 7.4 `jspace.py` – nonnegative gradient pursuit
@@ -274,10 +278,9 @@ dictionary matrix is read once per step for the whole batch.
 
 ### 7.5 `features.py`, `detector.py`, `defense.py`
 
-- **Positions.** *span* = the content to inspect (the user message, or only the untrusted
-  document); *tail* = the chat-template tokens after it, where the model prepares its answer.
-- **Features.** Activations are centered with the layer mean on WikiText. Per prompt:
-  concept-probe cosines for ~90 concept words (harm / refusal / injection lexicons + a random
+- **Positions.** *span* = the content to inspect (the user message); *tail* = the chat-template tokens after it, where the model prepares its answer.
+- **Features.** Activations are centered with the layer mean on the fitting corpus. Per prompt:
+  concept-probe cosines for the concept words (harm / refusal lexicons + a random
   control lexicon), per-token lexicon scores, J-space coordinates of three pooled vectors
   (mean span, mean tail, last token) at the code layers, the same in logit-lens form, and the
   raw pooled residuals.
@@ -297,8 +300,8 @@ Unchanged in spirit: `steer`, `ablate`, `swap`, `ablate_jspace` are context mana
 ## 8. Usage
 
 See the README (`main.py` commands and the `experiments/` pipeline). The default model is
-`Qwen/Qwen3.5-0.8B` with the published Neuronpedia lens; set `JSPACE_MODEL`, `JSPACE_LENS`
-and `JSPACE_MEANS` to use local files.
+`Qwen/Qwen3.5-0.8B`; the lens is always our own (`python main.py fit` or
+`experiments/01_fit_lens.py`). Set `JSPACE_MODEL` and `JSPACE_LENS` to use local files.
 
 ---
 
@@ -307,8 +310,9 @@ and `JSPACE_MEANS` to use local files.
 | Topic | Paper | Here |
 |---|---|---|
 | Model | Claude Sonnet 4.5 (+ Haiku/Opus checks) | Qwen3.5-0.8B (open weights, hybrid linear attention) |
-| Lens | Fitted on 1,000 pretraining-like prompts | Published Neuronpedia lens (reference code, WikiText); our estimator validated on Pythia-70m |
+| Lens | Fitted on 1,000 pretraining-like prompts | Fitted from scratch by our code on AdvBench + Alpaca train conversations (32 × 128 tokens by default) |
 | Dictionary | Full vocabulary | Word tokens with a leading space (66k of 248k), for speed and readability |
 | Sparse solver | Gradient pursuit | Nonnegative gradient pursuit, batched, random-direction stopping rule |
-| Workspace layers | ~33-90% of depth | Chosen from per-layer lens quality on Qwen (see paper) |
-| Injection detection | One illustrative example | Trained detector, OOD evaluation, token localization, gated steering defense |
+| Workspace layers | ~33-90% of depth | Layers 8-20 of 24 (same fraction of depth) |
+| Data | Pretraining-like text, case studies | AdvBench (malicious) vs Alpaca (benign) only |
+| Detection | One illustrative injection example | Trained word-level detector, baselines, gated steering defense |

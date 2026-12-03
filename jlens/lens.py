@@ -67,8 +67,7 @@ class JacobianLens:
 
     @classmethod
     def load(cls, adapter, path):
-        """Load a lens saved by `save`, or a lens in the format of Anthropic's reference
-        implementation / the Neuronpedia hub (keys J, n_prompts, source_layers, d_model)."""
+        """Load a lens saved by `save` (keys J, means, n_prompts, source_layers, d_model)."""
         state = torch.load(path, map_location="cpu", weights_only=True)
         if "J" not in state:
             raise ValueError(f"{path} is not a lens file (keys {sorted(state)})")

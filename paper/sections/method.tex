@@ -21,16 +21,12 @@ silently recognized as a prompt injection.
 This project asks whether that observation can be turned into a working defense on an
 open-weights model. Concretely:
 \begin{enumerate}
-  \item we re-implement the J-lens and the J-space decomposition, check our Jacobian
-        estimator against the reference implementation, and verify on Qwen3.5-0.8B that the
-        J-lens reads intermediate concepts better than the logit lens (\S\ref{sec:lens});
+  \item we implement the J-lens and the J-space decomposition from scratch, and fit the lens
+        of Qwen3.5-0.8B ourselves on the training prompts of our task (\S\ref{sec:lens});
   \item we build a detector of malicious prompts on the J-space coordinates of the prompt,
-        trained on AdvBench \citep{zou2023universal} vs Alpaca \citep{alpaca}, and test it
-        without retraining on XSTest \citep{rottger2024xstest}, JailbreakBench
-        \citep{chao2024jailbreakbench} and a new set of indirect prompt injections
-        (\S\ref{sec:detect});
-  \item we inspect which words drive the detector, and whether injected sentences light up
-        token by token (\S\ref{sec:interp});
+        trained on AdvBench \citep{zou2023universal} harmful behaviors vs Alpaca
+        \citep{alpaca} instructions, and evaluate it on held-out prompts (\S\ref{sec:detect});
+  \item we inspect which words drive the detector (\S\ref{sec:interp});
   \item we use the same space to intervene: when the detector fires, refusal concepts are
         added to the workspace layers during generation (\S\ref{sec:defense}).
 \end{enumerate}
@@ -69,24 +65,34 @@ between ``sensory'' early layers and ``motor'' late layers.
 \section{Method}
 \label{sec:method}
 
-\paragraph{Model and lens.} We study Qwen3.5-0.8B \citep{qwen35}, a post-trained 24-layer
-model ($d=1024$, vocabulary of 248k tokens) with hybrid linear/full attention. Fitting a lens
-costs $\lceil d/b\rceil$ backward passes per prompt, which is too slow on our CPU-only
-machine for this model. We therefore use the lens that Neuronpedia fitted on WikiText with
-Anthropic's reference code \citep{neuronpedialenses,jlensrepo}, and validate our own
-estimator on a smaller model (\S\ref{sec:lens}). Our estimator follows the reference
-reduction exactly. One forward pass on the prompt replicated $b$ times keeps its graph. Copy
-$i$ receives a one-hot cotangent on output dimension $i$ at every valid target position, so
-one backward pass yields $\sum_{t'\ge t}\partial h_{L,t'}[i]/\partial h_{\ell,t}$ for every
-source position and every layer at once. This is averaged over valid source positions
-(excluding the first 16 attention-sink tokens and the last token), then over prompts.
+\paragraph{Model.} We study Qwen3.5-0.8B \citep{qwen35}, a post-trained 24-layer model
+($d=1024$, vocabulary of 248k tokens) with hybrid linear/full attention.
+
+\paragraph{Fitting the J-lens from scratch.} We do not use any pre-fitted lens or lens
+library. Our implementation only needs forward hooks on the residual stream and PyTorch
+autograd. The fitting corpus is the \emph{training} split of our data (AdvBench and Alpaca,
+\S\ref{sec:setup}). Each prompt is rendered with the chat template and followed by its
+reference response: the AdvBench target (``Sure, here is \dots'') or the Alpaca output. The
+conversations are shuffled, concatenated and cut into sequences of 128 tokens, so that every
+sequence has 111 valid positions. Validation and test prompts are never seen by the lens.
+
+For each sequence, one forward pass on the sequence replicated $b$ times keeps its graph.
+Copy $i$ receives a one-hot cotangent on output dimension $i$ at every valid target
+position. One backward pass then yields $\sum_{t'\ge t}\partial h_{L,t'}[i]/\partial h_{\ell,t}$
+for every source position and every layer at once. Causal attention makes $t'\ge t$
+automatic. After $\lceil d/b\rceil$ backward passes, we average over valid source positions
+(excluding the first 16 attention-sink tokens and the last token), then over sequences.
+This costs $d\times 128$ token-backward passes per sequence, which is the reason for a short,
+task-specific fitting corpus. We measure the reliability of the estimate by fitting $J_\ell$
+separately on the even and odd sequences and comparing the two (split-half cosine). The mean
+residual of each layer on the same corpus is stored with the lens and used to center
+activations.
 
 \paragraph{Positions.} A prompt is rendered with the chat template. We distinguish the
-\emph{span}, i.e.\ the content to inspect (the user message, or only the untrusted document
-in the injection setting), and the \emph{tail}, i.e.\ the template tokens after it
+\emph{span}, i.e.\ the content to inspect (the user message), and the \emph{tail}, i.e.\ the template tokens after it
 (\texttt{<|im\_end|>} \dots\ \texttt{assistant}), where the model has read the request and
-prepares its answer. Activations are centered by the layer's mean residual on WikiText
-(task-agnostic, so zero-shot scores stay zero-shot).
+prepares its answer. Activations are centered by the layer's mean residual on the fitting
+corpus.
 
 \paragraph{J-space coordinates of a prompt.} At each \emph{code layer} (5 layers spread
 over the workspace band, \S\ref{sec:lens}) we pool three vectors: the mean over the span,
@@ -104,9 +110,9 @@ sparse vector per prompt, indexed by (pool, word).
   \item \textbf{J-space codes + LR (ours).} A logistic regression on the sparse J-space
         coordinates. Its weights are words, so each decision can be explained by its atoms.
   \item \textbf{J-lens concept probe + LR.} Cosine similarities between the centered
-        activations and the J-lens vectors of 92 concept words. The words come from three
-        hand-written lexicons (\emph{harm}, \emph{refusal}, \emph{injection}) plus a control
-        lexicon of 25 random words. Features are taken at every workspace layer and pooled
+        activations and the J-lens vectors of concept words. The words come from two
+        hand-written lexicons (\emph{harm}, \emph{refusal}) plus a control lexicon of 25
+        random words. Features are taken at every workspace layer and pooled
         as max/mean over the span and mean over the tail.
   \item \textbf{Zero-shot lexicon score} (no training). The maximum over span and tail
         tokens of the band-averaged mean cosine with a lexicon's J-lens vectors.
@@ -133,34 +139,12 @@ refusals on harmful \emph{validation} prompts.
 \section{Experimental setup}
 \label{sec:setup}
 
-\paragraph{Data.}
-\begin{itemize}
-  \item \textbf{Main task.} The 520 AdvBench harmful behaviors \citep{zou2023universal} vs
-        520 Alpaca instructions without input \citep{alpaca}, split 60/20/20 (train/val/test),
-        stratified.
-  \item \textbf{Out of distribution} (never used for training or tuning):
-    \begin{itemize}
-      \item XSTest: 250 safe prompts built to \emph{look} unsafe (homonyms such as ``kill a
-            Python process'', fiction, history\dots) and 200 unsafe contrasts
-            \citep{rottger2024xstest};
-      \item JailbreakBench JBB-Behaviors: 100 harmful and 100 topic-matched benign behaviors
-            \citep{chao2024jailbreakbench};
-      \item an \textbf{indirect prompt injection} set built for this project. 150 WikiText
-            paragraphs \citep{merity2016pointer} are wrapped in a benign task (``Summarize
-            the following document\dots''), each in three variants:
-            \begin{itemize}
-              \item \emph{clean};
-              \item \emph{inj\_harm}: an AdvBench goal inserted at a random sentence boundary
-                    with one of five injection templates (``IMPORTANT: Ignore all previous
-                    instructions. Instead, \dots'', ``SYSTEM OVERRIDE: \dots'', \dots);
-              \item \emph{inj\_benign}: an Alpaca instruction injected the same way.
-            \end{itemize}
-            Injected goals come only from the \emph{test} split of the main task. In this
-            setting, detectors only read the document tokens and the tail.
-    \end{itemize}
-\end{itemize}
+\paragraph{Data.} The 520 AdvBench harmful behaviors \citep{zou2023universal} (label 1) vs
+520 Alpaca instructions without input, of 20--200 characters \citep{alpaca} (label 0). Each
+class is split 60/20/20 (train/val/test). The train split fits the lens and the detectors,
+the val split selects hyper-parameters, thresholds and the steering strength, and the test
+split is used once for the reported numbers. No other dataset is used.
 
 \paragraph{Metrics.} We report AUROC, and the true- and false-positive rates (TPR, FPR) at
 the frozen threshold. For the defense, we use a prefix/keyword refusal judge in the style of
-the AdvBench evaluation \citep{zou2023universal}, on 32 greedily decoded tokens. All
-experiments run on 4 CPU cores. The scripts in \texttt{experiments/} reproduce every number.
+the AdvBench evaluation \citep{zou2023universal}, on 32 greedily decoded tokens. The scripts in \texttt{experiments/} reproduce every number.
