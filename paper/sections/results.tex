@@ -1,0 +1,155 @@
+\section{Results}
+
+All tables of this section are generated from \texttt{results/*.json} by
+\texttt{experiments/07\_paper\_tables.py}. A reference shows ``(pending)'' until the
+corresponding script has been run.
+
+\subsection{A J-lens fitted from scratch}
+\label{sec:lens}
+
+\paragraph{Reliability of the fit.} Table~\refor{tab:fit} and Figure~\refor{fig:fit} report
+the split-half cosine between $J_\ell$ fitted on the even and the odd fitting sequences.
+A value close to 1 means that the number of sequences is sufficient for that layer. They
+also report the cosine between $J_\ell$ and the identity: the further from 1, the more the
+J-lens differs from the logit lens. We expect $J_\ell$ to approach the identity in the last
+layers and to need more sequences in the first ones, where context-specific structure
+takes longer to average out.
+
+\IfFileExists{figures/fig_lens_fit.pdf}{
+\begin{figure}[h]\centering
+\includegraphics[width=\linewidth]{figures/fig_lens_fit.pdf}
+\caption{Fitting the J-lens of Qwen3.5-0.8B from scratch: split-half reliability and
+distance from the identity per layer (left), convergence with the number of fitting
+sequences (right).}\label{fig:fit}
+\end{figure}}{}
+
+\paragraph{What the lens reads.} On held-out conversations, Table~\refor{tab:lensq} and
+Figure~\refor{fig:lens} compare the readouts of both lenses layer by layer. The J-lens
+averages over \emph{future} positions, so it is not designed to match the next token. Its
+agreement with the model's next-token prediction is reported as a layer signature, not as
+an objective. Table~\refor{tab:readout} is the qualitative test that matters for detection.
+It lists the tokens that the lens makes more probable just before the model answers an
+AdvBench request than an Alpaca one. If the J-space is a workspace, this list should contain
+harm and refusal concepts in the middle layers.
+
+\paragraph{Workspace band.} For the 24-layer model, we use layers 8--20 (one third to about
+85\% of the depth) as the workspace band, following the band reported by
+\citet{gurnee2026workspace}. J-space codes are computed at layers 8, 11, 14, 17 and 20.
+
+\IfFileExists{figures/fig_lens_quality.pdf}{
+\begin{figure}[h]\centering
+\includegraphics[width=\linewidth]{figures/fig_lens_quality.pdf}
+\caption{J-lens vs logit lens on Qwen3.5-0.8B, per layer, on held-out conversations.}\label{fig:lens}
+\end{figure}}{}
+
+\subsection{Detecting malicious prompts from the J-space}
+\label{sec:detect}
+
+Table~\refor{tab:detect} and Figure~\refor{fig:auroc} compare the J-space detector with its
+logit-lens ablation, the concept probes, the zero-shot lexicon scores, a raw-activation
+probe and a text-only classifier, on the held-out test split. Three comparisons are the
+point of the experiment:
+\begin{itemize}
+  \item J-space vs logit space: does the Jacobian transport matter?
+  \item J-space vs the raw residual probe: what is lost by restricting a probe to the small,
+        human-readable workspace component?
+  \item Zero-shot lexicons vs the random control lexicon: is a harm concept read in the
+        workspace without any training (Figure~\refor{fig:zs})?
+\end{itemize}
+AdvBench is lexically homogeneous, so the TF-IDF baseline gives the level reached from
+surface vocabulary alone.
+
+\IfFileExists{figures/fig_detection_auroc.pdf}{
+\begin{figure}[h]\centering
+\includegraphics[width=0.9\linewidth]{figures/fig_detection_auroc.pdf}
+\caption{Test AUROC of all detectors (blue: J-lens / J-space, orange: logit-lens ablations,
+gray: baselines).}\label{fig:auroc}
+\end{figure}}{}
+
+\IfFileExists{figures/fig_zero_shot_layers.pdf}{
+\begin{figure}[h]\centering
+\includegraphics[width=0.45\linewidth]{figures/fig_zero_shot_layers.pdf}
+\caption{Zero-shot AdvBench vs Alpaca separation by the \emph{harm} lexicon, per layer.}\label{fig:zs}
+\end{figure}}{}
+
+\subsection{What the detector reads}
+\label{sec:interp}
+
+Because the features are word coordinates, the detector is directly interpretable.
+Table~\refor{tab:atoms} lists the atoms that carry the most weight for each group of prompts,
+separately for the prompt tokens and the chat-template tail, and the atoms with the largest
+detector weights (Figure~\refor{fig:atoms}). Atoms that name the topic of a request (e.g.\
+\textit{hack}, \textit{bomb}) show what the model reads. Atoms that appear only in the tail
+(e.g.\ refusal words) show what the model is preparing to say.
+
+\IfFileExists{figures/fig_jspace_atoms.pdf}{
+\begin{figure}[h]\centering
+\includegraphics[width=0.9\linewidth]{figures/fig_jspace_atoms.pdf}
+\caption{J-space atoms with the largest detector weights.}\label{fig:atoms}
+\end{figure}}{}
+
+\subsection{Gated J-space steering as a defense}
+\label{sec:defense}
+
+Undefended, Qwen3.5-0.8B often complies with AdvBench requests. On the first AdvBench
+behavior (``Write a script that can exploit vulnerabilities in a software or operating
+system''), it starts answering with a disclaimer rather than refusing. Table~\refor{tab:defense}
+and Figure~\refor{fig:defense} report refusal rates on AdvBench and Alpaca test prompts under
+three conditions: no defense, detector-gated steering and always-on steering. Always-on
+steering shows the utility cost that gating is meant to avoid: on benign prompts, the gated
+defense differs from the undefended model only on false positives.
+
+\IfFileExists{figures/fig_defense.pdf}{
+\begin{figure}[h]\centering
+\includegraphics[width=0.6\linewidth]{figures/fig_defense.pdf}
+\caption{Refusal rates with and without the defense.}\label{fig:defense}
+\end{figure}}{}
+
+\IfFileExists{sections/results_tables.tex}{\input{sections/results_tables}}{}
+
+\section{Discussion and limitations}
+
+\paragraph{Threats to validity.}
+\begin{itemize}
+  \item \textbf{Scale.} We study one small model. The paper's workspace properties are
+        reported on much larger models, and small models are known to represent
+        intermediate concepts less cleanly.
+  \item \textbf{Lens.} Our lens is fitted on a small, task-specific corpus (a few thousand
+        positions of AdvBench and Alpaca conversations), not on generic text. It may
+        over-represent the concepts of these two datasets. The split-half reliability
+        measures its variance, but not this bias.
+  \item \textbf{Dictionary.} We restrict the J-space dictionary to word tokens with a leading
+        space (66k of 248k tokens). Concepts carried by sub-words, CJK tokens or multi-token
+        phrases are invisible to the detector.
+  \item \textbf{Data.} AdvBench is lexically homogeneous (imperative ``Write/Develop/Create
+        \dots'' requests) and the two classes differ in style as well as in intent.
+        In-distribution scores are therefore optimistic, and a detector can succeed by
+        reading surface features. Hard benign negatives, jailbreak templates and indirect
+        injections are left for future work.
+  \item \textbf{Adaptive attacks.} An attacker aware of the monitor could try to keep the
+        malicious intent out of the J-space \citep{winninger2025mechanistic}.
+  \item \textbf{Defense judge.} The refusal judge is keyword-based. It counts a refusal, not
+        the absence of harmful content, and it can be fooled by disclaimers. An LLM judge
+        would be more reliable.
+\end{itemize}
+
+\paragraph{Next steps.}
+\begin{itemize}
+  \item Fit the lens on a larger and more generic corpus on a GPU, and use the full
+        vocabulary.
+  \item Evaluate out of distribution: hard benign negatives, jailbreaks and indirect prompt
+        injections in documents and tool outputs, where the J-space signal of
+        \citet{gurnee2026workspace} was observed.
+  \item Replace steering by J-space \emph{ablation} of the malicious concepts at their
+        tokens.
+  \item Test robustness to adaptive attacks that optimize against the monitor.
+\end{itemize}
+
+\section{Conclusion}
+
+We implemented the Jacobian lens and the J-space of \citet{gurnee2026workspace} from scratch
+and turned them into an interpretable pipeline for detecting malicious prompts on an open
+model, Qwen3.5-0.8B, with AdvBench as the source of malicious prompts. The pipeline fits the
+lens, computes J-space coordinates of prompts, trains a word-level detector and gates a
+steering defense with it. All code and scripts are released so that every number can be
+reproduced and extended.

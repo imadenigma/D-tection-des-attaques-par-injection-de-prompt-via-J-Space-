@@ -1,0 +1,23 @@
+\begin{abstract}
+Large language models can be manipulated by malicious requests. \citet{gurnee2026workspace}
+showed that the internal \emph{J-space}, read with the Jacobian lens, behaves like a global
+workspace: it holds the concepts the model is disposed to talk about, and in Claude it
+contained words such as \textit{fake} and \textit{injection} while the model read a
+prompt-injection attempt. We ask whether this signal can be used to detect and block
+malicious prompts in an open-weights model, Qwen3.5-0.8B, using AdvBench as the source of
+malicious prompts.
+\begin{itemize}
+  \item We implement the Jacobian lens from scratch, using only PyTorch hooks and autograd
+        and no pre-fitted lens. It is fitted on chat conversations built from the training
+        split of our data. We check that it is reliable (split-half agreement) and how it
+        differs from the logit lens.
+  \item We represent a prompt by its J-space coordinates: sparse nonnegative weights on the
+        J-lens vectors of 66k words. A logistic regression on these coordinates, trained to
+        separate AdvBench harmful behaviors from Alpaca instructions, gives an interpretable
+        detector whose features are words. We compare it with logit-lens, raw-activation and
+        text-only baselines.
+  \item When the detector fires, refusal concepts are steered into the workspace layers
+        during generation.
+\end{itemize}
+All code and experiment scripts are released.
+\end{abstract}
